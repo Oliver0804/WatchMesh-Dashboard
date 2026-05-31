@@ -1,0 +1,679 @@
+<!DOCTYPE html>
+<html lang="zh-TW">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>WatchMesh 監控面板</title>
+<link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
+<script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.7/dist/chart.umd.min.js"></script>
+<style>
+  * { margin: 0; padding: 0; box-sizing: border-box; }
+  body { font-family: 'SF Pro', -apple-system, sans-serif; background: #0f1117; color: #e0e0e0; }
+
+  /* Header */
+  .header {
+    display: flex; align-items: center; justify-content: space-between;
+    padding: 10px 24px; background: #161822; border-bottom: 1px solid #2a2d3a;
+    gap: 16px; flex-wrap: wrap;
+  }
+  .header h1 { font-size: 18px; font-weight: 600; color: #fff; white-space: nowrap; }
+
+  /* Serial toolbar */
+  .serial-bar {
+    display: flex; align-items: center; gap: 8px; flex: 1; justify-content: center;
+  }
+  .serial-bar select, .serial-bar button {
+    font-family: inherit; font-size: 12px; border: 1px solid #2a2d3a;
+    border-radius: 6px; padding: 6px 10px; background: #1e2030; color: #e0e0e0;
+    cursor: pointer; outline: none; transition: border-color 0.2s;
+  }
+  .serial-bar select:hover, .serial-bar button:hover { border-color: #4a4d5a; }
+  .serial-bar select { min-width: 200px; }
+  .serial-bar .btn-connect {
+    background: #2563eb; border-color: #2563eb; color: #fff; font-weight: 600;
+  }
+  .serial-bar .btn-connect:hover { background: #1d4ed8; }
+  .serial-bar .btn-connect.active {
+    background: #dc2626; border-color: #dc2626;
+  }
+  .serial-bar .btn-connect.active:hover { background: #b91c1c; }
+  .serial-bar .btn-refresh {
+    padding: 6px 8px; font-size: 14px; background: transparent; border-color: transparent;
+    color: #888;
+  }
+  .serial-bar .btn-refresh:hover { color: #fff; }
+  .serial-bar .serial-status {
+    font-size: 11px; padding: 4px 10px; border-radius: 12px; white-space: nowrap;
+  }
+  .serial-status.connected { background: #065f46; color: #6ee7b7; }
+  .serial-status.disconnected { background: #451a03; color: #fbbf24; }
+  .serial-status.error { background: #7f1d1d; color: #fca5a5; }
+
+  /* WS status */
+  .ws-status { font-size: 13px; color: #888; white-space: nowrap; }
+  .ws-status .dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; margin-right: 6px; }
+  .dot.on { background: #4ade80; }
+  .dot.off { background: #ef4444; }
+
+  /* Lang toggle */
+  .lang-btn {
+    font-family: inherit; font-size: 11px; padding: 4px 10px; border-radius: 12px;
+    background: #1e2030; border: 1px solid #2a2d3a; color: #aaa; cursor: pointer;
+    transition: all 0.2s; white-space: nowrap;
+  }
+  .lang-btn:hover { border-color: #4a4d5a; color: #fff; }
+
+  /* Layout */
+  .layout { display: grid; grid-template-columns: 1fr 1fr; grid-template-rows: 1fr 1fr; height: calc(100vh - 52px); gap: 1px; background: #2a2d3a; }
+  .panel { background: #161822; overflow: hidden; display: flex; flex-direction: column; }
+  .panel-header {
+    padding: 10px 16px; font-size: 13px; font-weight: 600; color: #aaa;
+    text-transform: uppercase; letter-spacing: 0.5px; border-bottom: 1px solid #2a2d3a; flex-shrink: 0;
+  }
+  .panel-body { flex: 1; position: relative; min-height: 0; }
+  #map { width: 100%; height: 100%; }
+  .map-panel { grid-column: 1; grid-row: 1 / 3; }
+  .chart-panel { position: relative; }
+  .chart-panel canvas { padding: 8px 12px; }
+
+  /* Device cards */
+  .device-cards { display: flex; gap: 8px; padding: 10px 16px; flex-wrap: wrap; flex-shrink: 0; }
+  .device-card {
+    display: flex; align-items: center; gap: 8px;
+    padding: 6px 12px; border-radius: 8px; background: #1e2030; border: 1px solid #2a2d3a;
+    font-size: 12px; min-width: 160px;
+  }
+  .device-card .color-dot { width: 10px; height: 10px; border-radius: 50%; flex-shrink: 0; }
+  .device-card .did { font-weight: 600; color: #fff; }
+  .device-card .hr-val { font-size: 20px; font-weight: 700; margin-left: auto; }
+  .device-card .hr-unit { font-size: 11px; color: #888; margin-left: 2px; }
+  .device-card .gps-info { font-size: 10px; color: #888; margin-left: 4px; white-space: nowrap; }
+
+  /* Info grid */
+  .info-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(200px, 1fr)); gap: 8px; padding: 12px 16px; overflow-y: auto; }
+  .info-item { background: #1e2030; border-radius: 8px; padding: 12px; border: 1px solid #2a2d3a; }
+  .info-item .label { font-size: 11px; color: #666; margin-bottom: 4px; }
+  .info-item .value { font-size: 16px; font-weight: 600; }
+  .info-item .sub { font-size: 11px; color: #666; margin-top: 2px; }
+
+  /* GPS status bar */
+  .gps-bar {
+    display: flex; gap: 12px; padding: 6px 16px; flex-wrap: wrap; flex-shrink: 0;
+    background: #1a1c2e; border-bottom: 1px solid #2a2d3a; font-size: 11px; color: #888;
+  }
+  .gps-bar .gps-item { display: flex; align-items: center; gap: 4px; }
+  .gps-bar .gps-label { color: #666; }
+  .gps-bar .gps-value { color: #6ee7b7; font-weight: 600; font-family: monospace; }
+
+  @media (max-width: 900px) {
+    .layout { grid-template-columns: 1fr; grid-template-rows: 300px 1fr 1fr; }
+    .map-panel { grid-column: 1; grid-row: 1; }
+    .serial-bar { flex-wrap: wrap; }
+  }
+</style>
+</head>
+<body>
+
+<div class="header">
+  <h1 id="headerTitle">WatchMesh 監控面板</h1>
+
+  <div class="serial-bar">
+    <button class="btn-refresh" onclick="refreshPorts()" title="重新整理串口">&#x21bb;</button>
+    <select id="portSelect"><option value="">-- 選擇串口 --</option></select>
+    <select id="baudSelect" style="display:none"></select>
+    <button class="btn-connect" id="btnConnect" onclick="toggleConnect()">連線</button>
+    <span class="serial-status disconnected" id="serialStatus">未連線</span>
+  </div>
+
+  <div style="display:flex;align-items:center;gap:10px;">
+    <button class="lang-btn" id="langBtn" onclick="toggleLang()">EN</button>
+    <div class="ws-status">
+      <span class="dot off" id="wsDot"></span>
+      <span id="wsStatus">--</span>
+    </div>
+  </div>
+</div>
+
+<div class="layout">
+  <div class="panel map-panel">
+    <div class="panel-header">GPS 追蹤</div>
+    <div class="gps-bar" id="gpsBar">
+      <div class="gps-item"><span class="gps-label">Pos:</span> <span class="gps-value" id="gpsPos">--</span></div>
+      <div class="gps-item"><span class="gps-label">±:</span> <span class="gps-value" id="gpsAcc">--</span></div>
+      <div class="gps-item"><span class="gps-label">Updated:</span> <span class="gps-value" id="gpsTime">--:--:--</span></div>
+    </div>
+    <div class="panel-body"><div id="map"></div></div>
+  </div>
+
+  <div class="panel chart-panel">
+    <div class="panel-header">心率</div>
+    <div class="device-cards" id="deviceCards"></div>
+    <div class="panel-body"><canvas id="hrChart"></canvas></div>
+  </div>
+
+  <div class="panel">
+    <div class="panel-header">裝置資訊</div>
+    <div class="info-grid" id="infoGrid"></div>
+  </div>
+</div>
+
+<script>
+// -----------------------------------------------------------
+// i18n
+// -----------------------------------------------------------
+const I18N = {
+  'zh-TW': {
+    title: 'WatchMesh 監控面板',
+    gpsTracking: '位置追蹤',
+    heartRate: '心率',
+    deviceInfo: '裝置資訊',
+    connect: '連線',
+    disconnect: '斷線',
+    disconnected: '未連線',
+    connected: '已連線',
+    reconnecting: '重新連線中...',
+    selectPort: '-- 選擇 Meshtastic 節點 --',
+    alertSelectPort: '請選擇 Meshtastic 節點串口',
+    notWorn: '佩戴異常',
+    bleDisconnected: '已斷線',
+    searching: '搜尋中...',
+    device: '手錶',
+    noFix: '未定位',
+    refreshTitle: '重新整理串口',
+    langLabel: 'EN',
+  },
+  en: {
+    title: 'WatchMesh Dashboard',
+    gpsTracking: 'Location',
+    heartRate: 'Heart Rate',
+    deviceInfo: 'Watch Info',
+    connect: 'Connect',
+    disconnect: 'Disconnect',
+    disconnected: 'Disconnected',
+    connected: 'Connected',
+    reconnecting: 'Reconnecting...',
+    selectPort: '-- Select Meshtastic node --',
+    alertSelectPort: 'Please select a Meshtastic serial port',
+    notWorn: 'Wear Error',
+    bleDisconnected: 'Disconnected',
+    searching: 'Searching...',
+    device: 'Watch',
+    noFix: 'No Fix',
+    refreshTitle: 'Refresh ports',
+    langLabel: '中文',
+  },
+};
+
+let currentLang = localStorage.getItem('lang') || 'zh-TW';
+function t(key) { return I18N[currentLang][key] || I18N['en'][key] || key; }
+
+function applyLang() {
+  document.title = t('title');
+  document.getElementById('headerTitle').textContent = t('title');
+  document.getElementById('langBtn').textContent = t('langLabel');
+  document.querySelector('.map-panel .panel-header').textContent = t('gpsTracking');
+  document.querySelector('.chart-panel .panel-header').textContent = t('heartRate');
+  document.querySelectorAll('.panel-header')[2].textContent = t('deviceInfo');
+  document.querySelector('.btn-refresh').title = t('refreshTitle');
+
+  const portSel = document.getElementById('portSelect');
+  if (portSel.options.length > 0 && portSel.options[0].value === '') {
+    portSel.options[0].textContent = t('selectPort');
+  }
+
+  const btn = document.getElementById('btnConnect');
+  btn.textContent = currentMode === 'serial' ? t('disconnect') : t('connect');
+
+  const status = document.getElementById('serialStatus');
+  if (status.classList.contains('disconnected')) {
+    status.textContent = t('disconnected');
+  }
+
+  Object.keys(deviceData).forEach(did => {
+    updateDeviceCard(did, deviceData[did].hr, deviceData[did]);
+    updateInfo(did, deviceData[did]);
+  });
+}
+
+function toggleLang() {
+  currentLang = currentLang === 'zh-TW' ? 'en' : 'zh-TW';
+  localStorage.setItem('lang', currentLang);
+  applyLang();
+}
+
+// -----------------------------------------------------------
+// Serial port controls
+// -----------------------------------------------------------
+let currentMode = 'disconnected';
+
+async function refreshPorts() {
+  const res = await fetch('/api/ports');
+  const { ports } = await res.json();
+
+  const sel = document.getElementById('portSelect');
+  const prev = sel.value;
+  sel.innerHTML = `<option value="">${t('selectPort')}</option>`;
+  ports.forEach(p => {
+    const opt = document.createElement('option');
+    opt.value = p.device;
+    opt.textContent = `${p.device}  (${p.description})`;
+    sel.appendChild(opt);
+  });
+  if (prev) sel.value = prev;
+}
+
+async function toggleConnect() {
+  if (currentMode === 'serial') {
+    await fetch('/api/serial/disconnect', { method: 'POST' });
+  } else {
+    const port = document.getElementById('portSelect').value;
+    if (!port) { alert(t('alertSelectPort')); return; }
+    clearDeviceData();
+    await fetch('/api/serial/connect', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ port }),
+    });
+  }
+}
+
+function updateSerialUI(state) {
+  currentMode = state.mode;
+  const btn = document.getElementById('btnConnect');
+  const status = document.getElementById('serialStatus');
+
+  btn.classList.toggle('active', state.mode === 'serial');
+  btn.textContent = state.mode === 'serial' ? t('disconnect') : t('connect');
+
+  if (state.error) {
+    status.className = 'serial-status error';
+    status.textContent = state.error.length > 30 ? state.error.slice(0, 30) + '...' : state.error;
+  } else if (state.connected) {
+    status.className = 'serial-status connected';
+    status.textContent = `${state.port} · #${state.channel || 'WatchData'}`;
+  } else {
+    status.className = 'serial-status disconnected';
+    status.textContent = t('disconnected');
+  }
+  updateGlobalStatus();
+}
+
+function updateGlobalStatus() {
+  const dot = document.getElementById('wsDot');
+  const label = document.getElementById('wsStatus');
+  if (currentMode === 'serial') {
+    dot.className = 'dot on';
+    label.textContent = t('connected');
+  } else {
+    dot.className = 'dot off';
+    label.textContent = t('disconnected');
+  }
+}
+
+function removeDevice(did) {
+  const card = document.getElementById(`card-${did}`);
+  if (card) card.remove();
+  const info = document.getElementById(`info-${did}`);
+  if (info) info.remove();
+  if (markers[did]) { map.removeLayer(markers[did]); delete markers[did]; }
+  if (trails[did]) { map.removeLayer(trails[did]); delete trails[did]; }
+  if (chartDatasets[did]) {
+    hrChart.data.datasets = hrChart.data.datasets.filter(ds => ds.label !== did);
+    delete chartDatasets[did];
+    hrChart.update('none');
+  }
+  delete deviceHistories[did];
+  delete deviceData[did];
+}
+
+function clearDeviceData() {
+  Object.keys(markers).forEach(did => { map.removeLayer(markers[did]); delete markers[did]; });
+  Object.keys(trails).forEach(did => { map.removeLayer(trails[did]); delete trails[did]; });
+  Object.keys(chartDatasets).forEach(did => delete chartDatasets[did]);
+  hrChart.data.datasets = [];
+  hrChart.data.labels = [];
+  hrChart.update('none');
+  Object.keys(deviceHistories).forEach(k => delete deviceHistories[k]);
+  Object.keys(deviceData).forEach(k => delete deviceData[k]);
+  Object.keys(deviceEverConnected).forEach(k => delete deviceEverConnected[k]);
+  document.getElementById('deviceCards').innerHTML = '';
+  document.getElementById('infoGrid').innerHTML = '';
+  Object.keys(deviceColorMap).forEach(k => delete deviceColorMap[k]);
+  colorIdx = 0;
+}
+
+refreshPorts();
+
+// -----------------------------------------------------------
+// Color palette
+// -----------------------------------------------------------
+const COLORS = [
+  '#f87171', '#60a5fa', '#4ade80', '#facc15',
+  '#c084fc', '#fb923c', '#2dd4bf', '#f472b6',
+];
+const deviceColorMap = {};
+let colorIdx = 0;
+function getColor(did) {
+  if (!deviceColorMap[did]) {
+    deviceColorMap[did] = COLORS[colorIdx % COLORS.length];
+    colorIdx++;
+  }
+  return deviceColorMap[did];
+}
+
+// -----------------------------------------------------------
+// Track device connection history (for disconnect display logic)
+// -----------------------------------------------------------
+const deviceEverConnected = {};  // did -> true if ever received valid HR (>0)
+
+// -----------------------------------------------------------
+// Map
+// -----------------------------------------------------------
+const map = L.map('map', { zoomControl: false }).setView([23.7, 120.96], 8);
+L.control.zoom({ position: 'topright' }).addTo(map);
+L.tileLayer('https://{s}.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}{r}.png', {
+  attribution: '&copy; OSM &copy; CARTO',
+  maxZoom: 19,
+}).addTo(map);
+
+const markers = {};
+const trails = {};
+
+function updateMap(did, lat, lon, hr) {
+  if (lat === 0 && lon === 0) return;
+  const color = getColor(did);
+
+  if (!markers[did]) {
+    const icon = L.divIcon({
+      className: '',
+      html: `<div style="
+        width:32px; height:32px; border-radius:50%;
+        background:${color}; border:3px solid #fff;
+        display:flex; align-items:center; justify-content:center;
+        font-size:11px; font-weight:700; color:#fff;
+        box-shadow:0 2px 8px rgba(0,0,0,0.5);
+      ">${did.slice(-2)}</div>`,
+      iconSize: [32, 32],
+      iconAnchor: [16, 16],
+    });
+    markers[did] = L.marker([lat, lon], { icon }).addTo(map);
+    trails[did] = L.polyline([], { color, weight: 2, opacity: 0.6 }).addTo(map);
+  }
+
+  markers[did].setLatLng([lat, lon]);
+  markers[did].setIcon(L.divIcon({
+    className: '',
+    html: `<div style="
+      width:36px; height:36px; border-radius:50%;
+      background:${color}; border:3px solid #fff;
+      display:flex; align-items:center; justify-content:center;
+      font-size:12px; font-weight:700; color:#fff;
+      box-shadow:0 2px 8px rgba(0,0,0,0.5);
+    ">${hr}</div>`,
+    iconSize: [36, 36],
+    iconAnchor: [18, 18],
+  }));
+
+  const trail = trails[did];
+  trail.addLatLng([lat, lon]);
+  const pts = trail.getLatLngs();
+  if (pts.length > 200) trail.setLatLngs(pts.slice(-200));
+
+  const allCoords = Object.values(markers).map(m => m.getLatLng());
+  if (allCoords.length > 0) {
+    const bounds = L.latLngBounds(allCoords).pad(0.3);
+    map.fitBounds(bounds, { maxZoom: 17, animate: true });
+  }
+}
+
+// -----------------------------------------------------------
+// GPS status bar
+// -----------------------------------------------------------
+function hasFix(data) {
+  return data && data.lat !== 0 && data.lon !== 0;
+}
+
+function updateGpsBar(data) {
+  const timeEl = document.getElementById('gpsTime');
+  const accEl = document.getElementById('gpsAcc');
+  const posEl = document.getElementById('gpsPos');
+
+  timeEl.textContent = data.last_seen || new Date().toTimeString().slice(0, 8);
+
+  if (data.acc != null) {
+    accEl.textContent = `${data.acc} m`;
+    accEl.style.color = data.acc <= 20 ? '#4ade80' : data.acc <= 50 ? '#facc15' : '#ef4444';
+  } else {
+    accEl.textContent = '--';
+  }
+
+  const fix = hasFix(data);
+  posEl.textContent = fix ? `${data.lat.toFixed(4)}, ${data.lon.toFixed(4)}` : t('noFix');
+  posEl.style.color = fix ? '#6ee7b7' : '#666';
+}
+
+// -----------------------------------------------------------
+// Chart
+// -----------------------------------------------------------
+const ctx = document.getElementById('hrChart').getContext('2d');
+const hrChart = new Chart(ctx, {
+  type: 'line',
+  data: { datasets: [] },
+  options: {
+    responsive: true,
+    maintainAspectRatio: false,
+    animation: { duration: 300 },
+    interaction: { mode: 'index', intersect: false },
+    plugins: {
+      legend: { display: false },
+      tooltip: {
+        backgroundColor: '#1e2030',
+        borderColor: '#2a2d3a',
+        borderWidth: 1,
+        titleColor: '#fff',
+        bodyColor: '#e0e0e0',
+        callbacks: {
+          label: (c) => `${c.dataset.label}: ${c.parsed.y} BPM`,
+        },
+      },
+    },
+    scales: {
+      x: {
+        type: 'category',
+        ticks: { color: '#555', maxTicksLimit: 10, font: { size: 10 } },
+        grid: { color: '#1e2030' },
+      },
+      y: {
+        min: 40, max: 180,
+        ticks: { color: '#555', font: { size: 10 }, stepSize: 20 },
+        grid: { color: '#1e2030' },
+      },
+    },
+  },
+});
+
+const chartDatasets = {};
+const deviceHistories = {};
+const deviceData = {};
+
+function updateChart(did, history) {
+  const color = getColor(did);
+  if (!chartDatasets[did]) {
+    chartDatasets[did] = {
+      label: did, data: [],
+      borderColor: color, backgroundColor: color + '20',
+      borderWidth: 2, pointRadius: 0, tension: 0.3, fill: true, spanGaps: false,
+    };
+    hrChart.data.datasets.push(chartDatasets[did]);
+  }
+  chartDatasets[did].data = history.map(h => h.hr < 0 ? null : h.hr);
+
+  let maxLabels = [];
+  for (const ds of Object.values(chartDatasets)) {
+    const hist = deviceHistories[ds.label];
+    if (hist && hist.length > maxLabels.length) {
+      maxLabels = hist.map(h => h.time);
+    }
+  }
+  hrChart.data.labels = maxLabels;
+  hrChart.update('none');
+}
+
+// -----------------------------------------------------------
+// Device cards & info
+// -----------------------------------------------------------
+function updateDeviceCard(did, hr, data) {
+  const color = getColor(did);
+  const container = document.getElementById('deviceCards');
+  let card = document.getElementById(`card-${did}`);
+  if (!card) {
+    card = document.createElement('div');
+    card.id = `card-${did}`;
+    card.className = 'device-card';
+    container.appendChild(card);
+  }
+
+  // Determine status text
+  let statusText = null;
+  let statusColor = color;
+  if (hr === -1) {
+    if (deviceEverConnected[did]) {
+      statusText = t('bleDisconnected');
+      statusColor = '#ef4444';
+    } else {
+      statusText = t('searching');
+      statusColor = '#facc15';
+    }
+  } else if (hr === -2) {
+    statusText = t('notWorn');
+    statusColor = '#ff8c00';
+  }
+
+  // sub-info for card: SpO2 (0 = watch not measuring)
+  const gpsText = data && data.spo2 ? `SpO₂ ${data.spo2}%` : '';
+
+  card.innerHTML = statusText
+    ? `<span class="color-dot" style="background:${hr === -1 ? '#555' : '#ff8c00'}"></span>
+       <span class="did">${did}</span>
+       <span class="gps-info">${gpsText}</span>
+       <span class="hr-val" style="color:${statusColor};font-size:14px">${statusText}</span>`
+    : `<span class="color-dot" style="background:${color}"></span>
+       <span class="did">${did}</span>
+       <span class="gps-info">${gpsText}</span>
+       <span class="hr-val" style="color:${color}">${hr}</span>
+       <span class="hr-unit">BPM</span>`;
+}
+
+function updateInfo(did, data) {
+  const grid = document.getElementById('infoGrid');
+  let el = document.getElementById(`info-${did}`);
+  if (!el) {
+    el = document.createElement('div');
+    el.id = `info-${did}`;
+    grid.appendChild(el);
+  }
+  const color = getColor(did);
+  const fix = hasFix(data);
+
+  // Determine HR display
+  let hrDisplay, hrColor;
+  if (data.hr === -1) {
+    if (deviceEverConnected[did]) {
+      hrDisplay = t('bleDisconnected');
+      hrColor = '#ef4444';
+    } else {
+      hrDisplay = t('searching');
+      hrColor = '#facc15';
+    }
+  } else if (data.hr === -2) {
+    hrDisplay = t('notWorn');
+    hrColor = '#ff8c00';
+  } else {
+    hrDisplay = data.hr + ' BPM';
+    hrColor = color;
+  }
+
+  const spo2Text = data.spo2 ? `SpO₂: ${data.spo2}%` : 'SpO₂: --';
+
+  el.innerHTML = `
+    <div class="info-item" style="border-left: 3px solid ${color}">
+      <div class="label">${t('device')} ${did}</div>
+      <div class="value" style="color:${hrColor}">${hrDisplay}</div>
+      <div class="sub">
+        ${spo2Text}
+        | ${fix ? `${data.lat.toFixed(4)}, ${data.lon.toFixed(4)} (±${data.acc}m)` : t('noFix')}
+      </div>
+      <div class="sub">Last: ${data.last_seen || ''}</div>
+    </div>
+  `;
+}
+
+// -----------------------------------------------------------
+// WebSocket
+// -----------------------------------------------------------
+function connectWS() {
+  const proto = location.protocol === 'https:' ? 'wss' : 'ws';
+  const ws = new WebSocket(`${proto}://${location.host}/ws`);
+
+  ws.onopen = () => {
+    updateGlobalStatus();
+  };
+
+  ws.onclose = () => {
+    document.getElementById('wsDot').className = 'dot off';
+    document.getElementById('wsStatus').textContent = t('reconnecting');
+    setTimeout(connectWS, 2000);
+  };
+
+  ws.onmessage = (e) => {
+    const msg = JSON.parse(e.data);
+
+    if (msg.type === 'serial_state') {
+      updateSerialUI(msg);
+      return;
+    }
+
+    if (msg.type === 'update') {
+      const did = msg.device_id;
+      const data = msg.data;
+
+      // Track if device has ever had valid HR
+      if (data.hr > 0) {
+        deviceEverConnected[did] = true;
+      }
+
+      // Update location bar with latest data (from any device)
+      updateGpsBar({ ...data, last_seen: msg.time });
+
+      // hr === -1 (disconnected) and never connected: don't add to UI, just skip
+      if (data.hr === -1 && !deviceEverConnected[did]) {
+        // If device was already shown (e.g. from history), update its display
+        if (deviceData[did]) {
+          deviceData[did] = { ...data, last_seen: msg.time };
+          updateDeviceCard(did, data.hr, data);
+          updateInfo(did, { ...data, last_seen: msg.time });
+        }
+        return;
+      }
+
+      deviceData[did] = { ...data, last_seen: msg.time };
+      deviceHistories[did] = msg.history;
+
+      updateDeviceCard(did, data.hr, data);
+      updateChart(did, msg.history);
+      updateInfo(did, { ...data, last_seen: msg.time });
+
+      // Only update map for valid positions
+      if (data.hr >= 0) {
+        updateMap(did, data.lat, data.lon, data.hr);
+      }
+    }
+  };
+}
+
+connectWS();
+applyLang();
+</script>
+</body>
+</html>

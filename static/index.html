@@ -119,10 +119,7 @@
   <h1 id="headerTitle">WatchMesh 監控面板</h1>
 
   <div class="serial-bar">
-    <button class="btn-refresh" onclick="refreshPorts()" title="重新整理串口">&#x21bb;</button>
-    <select id="portSelect"><option value="">-- 選擇串口 --</option></select>
-    <select id="baudSelect" style="display:none"></select>
-    <button class="btn-connect" id="btnConnect" onclick="toggleConnect()">連線</button>
+    <button class="btn-connect" id="btnConnect" onclick="toggleConnect()">連線 USB</button>
     <span class="serial-status disconnected" id="serialStatus">未連線</span>
   </div>
 
@@ -168,7 +165,7 @@ const I18N = {
     gpsTracking: '位置追蹤',
     heartRate: '心率',
     deviceInfo: '裝置資訊',
-    connect: '連線',
+    connect: '連線 USB',
     disconnect: '斷線',
     disconnected: '未連線',
     connected: '已連線',
@@ -188,7 +185,7 @@ const I18N = {
     gpsTracking: 'Location',
     heartRate: 'Heart Rate',
     deviceInfo: 'Watch Info',
-    connect: 'Connect',
+    connect: 'Connect USB',
     disconnect: 'Disconnect',
     disconnected: 'Disconnected',
     connected: 'Connected',
@@ -215,12 +212,6 @@ function applyLang() {
   document.querySelector('.map-panel .panel-header').textContent = t('gpsTracking');
   document.querySelector('.chart-panel .panel-header').textContent = t('heartRate');
   document.querySelectorAll('.panel-header')[2].textContent = t('deviceInfo');
-  document.querySelector('.btn-refresh').title = t('refreshTitle');
-
-  const portSel = document.getElementById('portSelect');
-  if (portSel.options.length > 0 && portSel.options[0].value === '') {
-    portSel.options[0].textContent = t('selectPort');
-  }
 
   const btn = document.getElementById('btnConnect');
   btn.textContent = currentMode === 'serial' ? t('disconnect') : t('connect');
@@ -243,42 +234,22 @@ function toggleLang() {
 }
 
 // -----------------------------------------------------------
-// Serial port controls
+// Connection state UI (USB Web Serial; the transport lives in the
+// type="module" script below and drives these via window.setConnState)
 // -----------------------------------------------------------
-let currentMode = 'disconnected';
+let currentMode = 'disconnected';  // disconnected | connecting | serial
 
-async function refreshPorts() {
-  const res = await fetch('/api/ports');
-  const { ports } = await res.json();
-
-  const sel = document.getElementById('portSelect');
-  const prev = sel.value;
-  sel.innerHTML = `<option value="">${t('selectPort')}</option>`;
-  ports.forEach(p => {
-    const opt = document.createElement('option');
-    opt.value = p.device;
-    opt.textContent = `${p.device}  (${p.description})`;
-    sel.appendChild(opt);
-  });
-  if (prev) sel.value = prev;
-}
-
-async function toggleConnect() {
+function toggleConnect() {
   if (currentMode === 'serial') {
-    await fetch('/api/serial/disconnect', { method: 'POST' });
-  } else {
-    const port = document.getElementById('portSelect').value;
-    if (!port) { alert(t('alertSelectPort')); return; }
+    window.__disconnectUSB && window.__disconnectUSB();
+  } else if (currentMode !== 'connecting') {
     clearDeviceData();
-    await fetch('/api/serial/connect', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ port }),
-    });
+    window.__connectUSB && window.__connectUSB();
   }
 }
 
-function updateSerialUI(state) {
+// Reflect connection state in the toolbar. Called from the meshtastic module.
+function setConnState(state) {
   currentMode = state.mode;
   const btn = document.getElementById('btnConnect');
   const status = document.getElementById('serialStatus');
@@ -288,16 +259,20 @@ function updateSerialUI(state) {
 
   if (state.error) {
     status.className = 'serial-status error';
-    status.textContent = state.error.length > 30 ? state.error.slice(0, 30) + '...' : state.error;
-  } else if (state.connected) {
+    status.textContent = state.error.length > 36 ? state.error.slice(0, 36) + '...' : state.error;
+  } else if (state.mode === 'serial') {
     status.className = 'serial-status connected';
-    status.textContent = `${state.port} · #${state.channel || 'WatchData'}`;
+    status.textContent = `USB · #${state.channel || 'WatchData'}`;
+  } else if (state.mode === 'connecting') {
+    status.className = 'serial-status disconnected';
+    status.textContent = t('reconnecting');
   } else {
     status.className = 'serial-status disconnected';
     status.textContent = t('disconnected');
   }
   updateGlobalStatus();
 }
+window.setConnState = setConnState;
 
 function updateGlobalStatus() {
   const dot = document.getElementById('wsDot');
@@ -342,8 +317,6 @@ function clearDeviceData() {
   Object.keys(deviceColorMap).forEach(k => delete deviceColorMap[k]);
   colorIdx = 0;
 }
-
-refreshPorts();
 
 // -----------------------------------------------------------
 // Color palette
@@ -610,70 +583,111 @@ function updateInfo(did, data) {
 }
 
 // -----------------------------------------------------------
-// WebSocket
+// Watch packet ingest (called by the meshtastic module on each
+// parsed WatchData text message). Keeps per-device history locally.
 // -----------------------------------------------------------
-function connectWS() {
-  const proto = location.protocol === 'https:' ? 'wss' : 'ws';
-  const ws = new WebSocket(`${proto}://${location.host}/ws`);
+const MAX_HISTORY = 300;
 
-  ws.onopen = () => {
-    updateGlobalStatus();
-  };
+function onWatchPacket(pkt) {
+  const did = pkt.device_id;
+  const now = new Date().toTimeString().slice(0, 8);
 
-  ws.onclose = () => {
-    document.getElementById('wsDot').className = 'dot off';
-    document.getElementById('wsStatus').textContent = t('reconnecting');
-    setTimeout(connectWS, 2000);
-  };
+  if (pkt.hr > 0) deviceEverConnected[did] = true;
 
-  ws.onmessage = (e) => {
-    const msg = JSON.parse(e.data);
+  if (!deviceHistories[did]) deviceHistories[did] = [];
+  deviceHistories[did].push({ time: now, hr: pkt.hr, spo2: pkt.spo2 });
+  if (deviceHistories[did].length > MAX_HISTORY) deviceHistories[did].shift();
 
-    if (msg.type === 'serial_state') {
-      updateSerialUI(msg);
-      return;
-    }
+  const data = { ...pkt, last_seen: now };
+  deviceData[did] = data;
 
-    if (msg.type === 'update') {
-      const did = msg.device_id;
-      const data = msg.data;
+  updateGpsBar(data);
+  updateDeviceCard(did, data.hr, data);
+  updateChart(did, deviceHistories[did]);
+  updateInfo(did, data);
+  if (hasFix(data)) updateMap(did, data.lat, data.lon, data.hr);
+}
+window.onWatchPacket = onWatchPacket;
 
-      // Track if device has ever had valid HR
-      if (data.hr > 0) {
-        deviceEverConnected[did] = true;
-      }
+applyLang();
+</script>
 
-      // Update location bar with latest data (from any device)
-      updateGpsBar({ ...data, last_seen: msg.time });
+<!-- Meshtastic over Web Serial (USB), parsed entirely in the browser/Chrome.
+     vendor/meshtastic.js is a local browser bundle of @meshtastic/core +
+     transport-web-serial (built via `npm run build`). -->
+<script type="module">
+import { MeshDevice, TransportWebSerial } from "./vendor/meshtastic.js?v=2";
 
-      // hr === -1 (disconnected) and never connected: don't add to UI, just skip
-      if (data.hr === -1 && !deviceEverConnected[did]) {
-        // If device was already shown (e.g. from history), update its display
-        if (deviceData[did]) {
-          deviceData[did] = { ...data, last_seen: msg.time };
-          updateDeviceCard(did, data.hr, data);
-          updateInfo(did, { ...data, last_seen: msg.time });
-        }
-        return;
-      }
+// Watch vitals text:  <8..16 hex id> hr=NN spo2=NN <lat>,<lon> ~NNm
+const WATCH_RE = /([0-9a-fA-F]{8,16})\s+hr=(-?\d+)\s+spo2=(\d+)\s+(-?\d+\.?\d*),(-?\d+\.?\d*)\s+~(\d+)m/;
 
-      deviceData[did] = { ...data, last_seen: msg.time };
-      deviceHistories[did] = msg.history;
-
-      updateDeviceCard(did, data.hr, data);
-      updateChart(did, msg.history);
-      updateInfo(did, { ...data, last_seen: msg.time });
-
-      // Only update map for valid positions
-      if (data.hr >= 0) {
-        updateMap(did, data.lat, data.lon, data.hr);
-      }
-    }
+function parseWatchText(text) {
+  const m = WATCH_RE.exec(text || '');
+  if (!m) return null;
+  const [, fullId, hr, spo2, lat, lon, acc] = m;
+  return {
+    device_id: fullId.slice(0, 8).toLowerCase(),
+    full_id: fullId.toLowerCase(),
+    hr: parseInt(hr, 10),
+    spo2: parseInt(spo2, 10),
+    lat: parseFloat(lat),
+    lon: parseFloat(lon),
+    acc: parseInt(acc, 10),
   };
 }
 
-connectWS();
-applyLang();
+let device = null;
+let transport = null;
+
+function setState(mode, error) {
+  window.setConnState({ mode, error: error || null, channel: 'WatchData' });
+}
+
+async function connectUSB() {
+  if (!('serial' in navigator)) {
+    setState('disconnected', 'This browser has no Web Serial API (use Chrome/Edge over HTTPS or localhost)');
+    return;
+  }
+  try {
+    setState('connecting');
+    transport = await TransportWebSerial.create();   // Chrome shows the USB port picker
+    device = new MeshDevice(transport);
+
+    device.events.onMessagePacket.subscribe((p) => {
+      const pkt = parseWatchText(p.data);
+      if (pkt) window.onWatchPacket(pkt);
+    });
+
+    // Reflect OS-level unplug / disconnect.
+    device.events.onDeviceStatus.subscribe((s) => {
+      // DeviceStatusEnum: DeviceDisconnected = 1
+      if (s === 1 || s === 'DeviceDisconnected') {
+        device = null; transport = null;
+        setState('disconnected');
+      }
+    });
+
+    await device.configure();
+    setState('serial');
+  } catch (e) {
+    const msg = (e && e.message) ? e.message : String(e);
+    // Release the port if it got opened before the failure, so a retry can reopen it.
+    try { if (transport) await transport.disconnect(); } catch (_) {}
+    device = null; transport = null;
+    // A cancelled picker is not an error; anything else is shown.
+    const cancelled = /No port selected|cancelled|aborted|NotFoundError/i.test(msg);
+    setState('disconnected', cancelled ? null : msg);
+  }
+}
+
+async function disconnectUSB() {
+  try { if (transport) await transport.disconnect(); } catch (_) {}
+  device = null; transport = null;
+  setState('disconnected');
+}
+
+window.__connectUSB = connectUSB;
+window.__disconnectUSB = disconnectUSB;
 </script>
 </body>
 </html>

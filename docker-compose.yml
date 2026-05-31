@@ -1,22 +1,21 @@
 # WatchMesh Dashboard — Docker deployment
 #
-# USB passthrough only works on a Linux host (Docker Desktop on macOS/Windows
-# cannot pass USB serial devices into the VM). Set the receiver node's serial
-# device with MESH_PORT, e.g.:
+#   docker compose up -d --build
+#   open http://localhost:8080
 #
-#   MESH_PORT=/dev/ttyACM0 docker compose up -d --build
+# The USB connection is made by your browser (Web Serial API), NOT by the
+# container — so there is no --device passthrough and this works the same on
+# Linux / macOS / Windows.
 #
-# Then open http://<host>:8080 . With WATCHMESH_PORT set the app auto-connects;
-# you can still switch ports from the web UI.
+# IMPORTANT: Web Serial only works in a *secure context* — i.e. http://localhost
+# or HTTPS. Opening the dashboard over a plain-HTTP LAN IP (http://192.168.x.x)
+# will disable the Connect button. For remote access put it behind TLS
+# (reverse proxy / tunnel) or open it from the machine the radio is plugged into.
 
 services:
   watchmesh:
     build: .
     container_name: watchmesh-dashboard
     ports:
-      - "8080:8080"
-    devices:
-      - "${MESH_PORT:-/dev/ttyACM0}:${MESH_PORT:-/dev/ttyACM0}"
-    environment:
-      - WATCHMESH_PORT=${MESH_PORT:-/dev/ttyACM0}
+      - "8080:80"
     restart: unless-stopped

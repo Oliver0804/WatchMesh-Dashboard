@@ -1,18 +1,9 @@
-FROM python:3.12-slim
+# WatchMesh Dashboard — pure static SPA served by nginx.
+# The browser (Chrome/Edge) talks to the Meshtastic node directly via the
+# Web Serial API, so the container needs NO USB access and NO backend.
+FROM nginx:alpine
 
-WORKDIR /app
+# Serve the SPA at web root.
+COPY static/ /usr/share/nginx/html/
 
-# System deps for pyserial/meshtastic over USB
-RUN apt-get update \
-    && apt-get install -y --no-install-recommends udev \
-    && rm -rf /var/lib/apt/lists/*
-
-COPY requirements.txt .
-RUN pip install --no-cache-dir -r requirements.txt
-
-COPY . .
-
-EXPOSE 8080
-
-# WATCHMESH_PORT (set via compose/env) makes the app auto-connect on startup.
-CMD ["python", "app.py", "--host", "0.0.0.0", "--listen-port", "8080"]
+EXPOSE 80

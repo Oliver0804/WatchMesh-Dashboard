@@ -526,14 +526,28 @@ const hrChart = new Chart(ctx, {
         titleColor: '#fff',
         bodyColor: '#e0e0e0',
         callbacks: {
+          title: (items) => {
+            if (!items[0]) return '';
+            const d = new Date(items[0].parsed.x);
+            const pad = (n) => String(n).padStart(2, '0');
+            return `${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
+          },
           label: (c) => `${c.dataset.label}: ${c.parsed.y} BPM`,
         },
       },
     },
+    parsing: false,
     scales: {
       x: {
-        type: 'category',
-        ticks: { color: '#555', maxTicksLimit: 10, font: { size: 10 } },
+        type: 'linear',
+        ticks: {
+          color: '#555', maxTicksLimit: 8, font: { size: 10 },
+          callback: (v) => {
+            const d = new Date(v);
+            const pad = (n) => String(n).padStart(2, '0');
+            return `${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
+          },
+        },
         grid: { color: '#1e2030' },
       },
       y: {
@@ -559,16 +573,7 @@ function updateChart(did, history) {
     };
     hrChart.data.datasets.push(chartDatasets[did]);
   }
-  chartDatasets[did].data = history.map(h => h.hr < 0 ? null : h.hr);
-
-  let maxLabels = [];
-  for (const ds of Object.values(chartDatasets)) {
-    const hist = deviceHistories[ds.label];
-    if (hist && hist.length > maxLabels.length) {
-      maxLabels = hist.map(h => h.time);
-    }
-  }
-  hrChart.data.labels = maxLabels;
+  chartDatasets[did].data = history.map(h => ({ x: h.ts, y: h.hr < 0 ? null : h.hr }));
   hrChart.update('none');
 }
 
@@ -669,12 +674,13 @@ const MAX_HISTORY = 300;
 
 function onWatchPacket(pkt) {
   const did = pkt.device_id;
-  const now = new Date().toTimeString().slice(0, 8);
+  const nowTs = Date.now();
+  const now = new Date(nowTs).toTimeString().slice(0, 8);
 
   if (pkt.hr > 0) deviceEverConnected[did] = true;
 
   if (!deviceHistories[did]) deviceHistories[did] = [];
-  deviceHistories[did].push({ time: now, hr: pkt.hr, spo2: pkt.spo2 });
+  deviceHistories[did].push({ ts: nowTs, time: now, hr: pkt.hr, spo2: pkt.spo2 });
   if (deviceHistories[did].length > MAX_HISTORY) deviceHistories[did].shift();
 
   const data = { ...pkt, last_seen: now };

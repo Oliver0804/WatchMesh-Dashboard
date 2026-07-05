@@ -30,6 +30,35 @@ Galaxy Watch ─(BLE 廣播)─→ Meshtastic scanner 節點 (SwWatchScanModule)
 | `24.986043,121.507318` | 緯度,經度（WGS84） |
 | `~20m` | GPS 精度（公尺） |
 
+## 🚀 快速部署
+
+### 方案 A：GitHub Pages（最推薦，全平台零安裝）
+
+1. **Fork** 此 repo 到你的 GitHub
+2. 在 fork 的 repo 打開 `Settings` → `Pages`
+3. `Source` 選 **GitHub Actions**
+4. 推一個 commit（或到 `Actions` 分頁手動觸發 `Deploy to GitHub Pages`）
+5. 幾十秒後，Actions 會給你一個 HTTPS 網址：`https://<你的帳號>.github.io/WatchMesh-Dashboard/`
+6. 用 Chrome / Edge 打開，按「連線 USB」
+
+> ⚠️ 用 GitHub Pages 的網址時，你的節點必須插在**打開網頁的那台電腦**上（Web Serial 由瀏覽器直接連 USB，不會透過網路轉發）。
+
+### 方案 B：本機一鍵啟動（開發 / 內網 / 離線）
+
+- **Windows** — 雙擊 `run.bat`（零依賴，用 PowerShell 內建 HTTP 伺服器）
+- **macOS / Linux** — `./run.sh`（需要 python3）
+
+腳本會自動挑選可用 port（8080/8090/8081…）、開啟瀏覽器。
+
+### 方案 C：Docker
+
+```bash
+docker compose up -d --build
+# 開 http://localhost:8080
+```
+
+---
+
 ## 前置需求
 
 1. 一台燒錄了 `SwWatchScanModule` 的 Meshtastic 節點掃描手錶廣播（ESP32 或 nRF52）。
@@ -38,28 +67,18 @@ Galaxy Watch ─(BLE 廣播)─→ Meshtastic scanner 節點 (SwWatchScanModule)
    - scanner 與接收節點可以是**同一台**（直接 USB 接 scanner 即可）。
 3. **Chrome 或 Edge** 瀏覽器（Web Serial API；Firefox/Safari 不支援）。
 
-## 使用
+## 手動啟動
 
-只是靜態網頁，用任何方式在 **localhost** 提供即可（Web Serial 需要安全內容環境）：
+如果不用 `run.bat` / `run.sh`，也可以自己起任意靜態伺服器（Web Serial 需要 secure context：`http://localhost` 或 HTTPS）：
 
 ```bash
-# 最簡單：任一靜態伺服器
 cd static && python3 -m http.server 8080
-# 開 http://localhost:8080 → 按「連線 USB」→ 在 Chrome 彈出的清單選你的節點
-```
-
-> ⚠️ Web Serial **只在安全內容環境**運作：`http://localhost` 或 HTTPS。用區網 IP 走純 HTTP（`http://192.168.x.x`）會讓連線鈕失效；遠端存取請加 TLS，或直接在插著電台的那台電腦開。
-
-## Docker 佈署
-
-```bash
-docker compose up -d --build
 # 開 http://localhost:8080
 ```
 
-USB 由**你的瀏覽器**連，不是容器，所以 **不需要 `--device` 直通**，Linux / macOS / Windows 行為一致。容器只負責提供靜態檔（nginx）。
+> ⚠️ 用區網 IP 走純 HTTP（`http://192.168.x.x`）會讓連線鈕失效——遠端存取請用 GitHub Pages（HTTPS），或在插著電台的那台電腦本機開。
 
-停止：`docker compose down`
+Docker 佈署見上方「方案 C」。USB 由**你的瀏覽器**連，不是容器，Linux / macOS / Windows 行為一致，容器只提供靜態檔（nginx）。停止：`docker compose down`
 
 ## 功能
 

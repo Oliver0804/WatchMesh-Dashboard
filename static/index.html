@@ -111,6 +111,63 @@
     .map-panel { grid-column: 1; grid-row: 1; }
     .serial-bar { flex-wrap: wrap; }
   }
+
+  /* UART log bubble (floating) */
+  #uartBubble {
+    position: fixed; right: 20px; bottom: 20px; z-index: 9999;
+    width: 44px; height: 44px; border-radius: 50%;
+    background: #2563eb; color: #fff; cursor: pointer;
+    display: flex; align-items: center; justify-content: center;
+    font-size: 18px; box-shadow: 0 4px 12px rgba(0,0,0,0.5);
+    border: 2px solid #1e2030; user-select: none;
+    transition: transform 0.15s;
+  }
+  #uartBubble:hover { transform: scale(1.08); }
+  #uartBubble .badge {
+    position: absolute; top: -4px; right: -4px; min-width: 18px; height: 18px;
+    padding: 0 5px; border-radius: 9px; background: #dc2626; color: #fff;
+    font-size: 10px; font-weight: 700; line-height: 18px; text-align: center;
+    box-shadow: 0 1px 4px rgba(0,0,0,0.5);
+  }
+  #uartPanel {
+    position: fixed; right: 20px; bottom: 76px; z-index: 9999;
+    width: 460px; max-width: calc(100vw - 40px);
+    height: 360px; max-height: calc(100vh - 100px);
+    background: #0b0d14; border: 1px solid #2a2d3a; border-radius: 10px;
+    box-shadow: 0 8px 32px rgba(0,0,0,0.7);
+    display: none; flex-direction: column; overflow: hidden;
+  }
+  #uartPanel.open { display: flex; }
+  .uart-head {
+    display: flex; align-items: center; gap: 6px;
+    padding: 8px 10px; background: #161822; border-bottom: 1px solid #2a2d3a;
+    font-size: 12px; font-weight: 600; color: #ddd;
+  }
+  .uart-head .grow { flex: 1; }
+  .uart-head button {
+    font-family: inherit; font-size: 11px; padding: 3px 8px;
+    background: #1e2030; border: 1px solid #2a2d3a; border-radius: 5px;
+    color: #ccc; cursor: pointer;
+  }
+  .uart-head button:hover { border-color: #4a4d5a; color: #fff; }
+  .uart-head button.on { background: #2563eb; border-color: #2563eb; color: #fff; }
+  .uart-log {
+    flex: 1; overflow-y: auto; padding: 6px 8px;
+    font-family: ui-monospace, Menlo, Consolas, monospace;
+    font-size: 11px; line-height: 1.45; color: #ccc;
+    background: #0b0d14;
+  }
+  .uart-row { display: flex; gap: 6px; padding: 1px 0; white-space: nowrap; }
+  .uart-row .t { color: #666; flex-shrink: 0; }
+  .uart-row .d { flex-shrink: 0; font-weight: 700; width: 26px; }
+  .uart-row .d.tx { color: #60a5fa; }
+  .uart-row .d.rx { color: #4ade80; }
+  .uart-row .n { color: #888; flex-shrink: 0; width: 46px; }
+  .uart-row .h { color: #ddd; overflow: hidden; text-overflow: ellipsis; }
+  .uart-foot {
+    padding: 4px 10px; background: #161822; border-top: 1px solid #2a2d3a;
+    font-size: 10px; color: #666; display: flex; gap: 10px;
+  }
 </style>
 </head>
 <body>
@@ -152,6 +209,28 @@
   <div class="panel">
     <div class="panel-header">裝置資訊</div>
     <div class="info-grid" id="infoGrid"></div>
+  </div>
+</div>
+
+<!-- UART log bubble -->
+<div id="uartBubble" onclick="toggleUartPanel()" title="UART log">
+  &#128172;
+  <span class="badge" id="uartBadge" style="display:none">0</span>
+</div>
+<div id="uartPanel">
+  <div class="uart-head">
+    <span>UART</span>
+    <span style="color:#888;font-weight:400" id="uartCounter">0 TX / 0 RX</span>
+    <span class="grow"></span>
+    <button id="uartPauseBtn" onclick="toggleUartPause()">Pause</button>
+    <button onclick="clearUartLog()">Clear</button>
+    <button onclick="toggleUartPanel()">&times;</button>
+  </div>
+  <div class="uart-log" id="uartLog"></div>
+  <div class="uart-foot">
+    <span>hex &middot; first 32 bytes shown</span>
+    <span class="grow" style="flex:1"></span>
+    <span id="uartHint" style="color:#888">idle</span>
   </div>
 </div>
 
@@ -608,6 +687,143 @@ function onWatchPacket(pkt) {
   if (hasFix(data)) updateMap(did, data.lat, data.lon, data.hr);
 }
 window.onWatchPacket = onWatchPacket;
+
+// -----------------------------------------------------------
+// UART log bubble
+// -----------------------------------------------------------
+const UART_MAX = 400;
+const uartState = { rows: [], tx: 0, rx: 0, paused: false, open: false, unseen: 0 };
+
+function hex(u8, limit) {
+  const n = Math.min(u8.length, limit);
+  let s = '';
+  for (let i = 0; i < n; i++) s += (i ? ' ' : '') + u8[i].toString(16).padStart(2, '0');
+  if (u8.length > n) s += ' …';
+  return s;
+}
+
+function pushUartEntry(dir, bytes) {
+  if (uartState.paused) return;
+  if (dir === 'TX') uartState.tx++; else uartState.rx++;
+  const now = new Date();
+  const t = now.toTimeString().slice(0, 8) + '.' + String(now.getMilliseconds()).padStart(3, '0');
+  uartState.rows.push({ t, dir, len: bytes.length, hex: hex(bytes, 32) });
+  if (uartState.rows.length > UART_MAX) uartState.rows.shift();
+  if (!uartState.open) {
+    uartState.unseen++;
+    const b = document.getElementById('uartBadge');
+    b.style.display = ''; b.textContent = uartState.unseen > 99 ? '99+' : String(uartState.unseen);
+  }
+  renderUartLog();
+}
+
+function renderUartLog() {
+  const log = document.getElementById('uartLog');
+  const atBottom = log.scrollTop + log.clientHeight >= log.scrollHeight - 8;
+  const rows = uartState.rows;
+  let html = '';
+  for (const r of rows) {
+    const cls = r.dir === 'TX' ? 'tx' : 'rx';
+    html += `<div class="uart-row"><span class="t">${r.t}</span><span class="d ${cls}">${r.dir}</span><span class="n">${r.len}B</span><span class="h">${r.hex}</span></div>`;
+  }
+  log.innerHTML = html;
+  if (atBottom) log.scrollTop = log.scrollHeight;
+  document.getElementById('uartCounter').textContent = `${uartState.tx} TX / ${uartState.rx} RX`;
+  document.getElementById('uartHint').textContent = uartState.paused ? 'paused' : (currentMode === 'serial' ? 'live' : 'idle');
+}
+
+function toggleUartPanel() {
+  uartState.open = !uartState.open;
+  document.getElementById('uartPanel').classList.toggle('open', uartState.open);
+  if (uartState.open) {
+    uartState.unseen = 0;
+    document.getElementById('uartBadge').style.display = 'none';
+    renderUartLog();
+    const log = document.getElementById('uartLog');
+    log.scrollTop = log.scrollHeight;
+  }
+}
+
+function toggleUartPause() {
+  uartState.paused = !uartState.paused;
+  const b = document.getElementById('uartPauseBtn');
+  b.textContent = uartState.paused ? 'Resume' : 'Pause';
+  b.classList.toggle('on', uartState.paused);
+  renderUartLog();
+}
+
+function clearUartLog() {
+  uartState.rows = []; uartState.tx = 0; uartState.rx = 0;
+  renderUartLog();
+}
+
+window.__uartLog = pushUartEntry;
+
+// Wrap navigator.serial so we can tee readable / intercept writable and
+// mirror every UART byte into the log bubble. Installed BEFORE the meshtastic
+// module runs, so TransportWebSerial gets the proxied port transparently.
+(function installSerialHook() {
+  if (!('serial' in navigator) || navigator.serial.__watchmeshHooked) return;
+  const origRequestPort = navigator.serial.requestPort.bind(navigator.serial);
+  const origGetPorts = navigator.serial.getPorts.bind(navigator.serial);
+
+  function wrapPort(port) {
+    if (!port || port.__watchmeshWrapped) return port;
+    let cachedReadSrc = null, cachedReadOut = null;
+    let cachedWriteSrc = null, cachedWriteOut = null;
+    const proxy = new Proxy(port, {
+      get(target, prop) {
+        if (prop === '__watchmeshWrapped') return true;
+        if (prop === 'readable') {
+          const src = target.readable;
+          if (!src) { cachedReadSrc = null; cachedReadOut = null; return src; }
+          if (cachedReadSrc === src) return cachedReadOut;
+          // tee: one branch → transport, one → log pump
+          const [toTransport, toLog] = src.tee();
+          (async () => {
+            const reader = toLog.getReader();
+            try {
+              while (true) {
+                const { value, done } = await reader.read();
+                if (done) break;
+                if (value && value.byteLength) window.__uartLog('RX', value);
+              }
+            } catch (_) {}
+          })();
+          cachedReadSrc = src;
+          cachedReadOut = toTransport;
+          return toTransport;
+        }
+        if (prop === 'writable') {
+          const src = target.writable;
+          if (!src) { cachedWriteSrc = null; cachedWriteOut = null; return src; }
+          if (cachedWriteSrc === src) return cachedWriteOut;
+          const transform = new TransformStream({
+            transform(chunk, controller) {
+              try {
+                const u8 = chunk instanceof Uint8Array ? chunk : new Uint8Array(chunk);
+                if (u8.byteLength) window.__uartLog('TX', u8);
+              } catch (_) {}
+              controller.enqueue(chunk);
+            },
+          });
+          transform.readable.pipeTo(src).catch(() => {});
+          cachedWriteSrc = src;
+          cachedWriteOut = transform.writable;
+          return transform.writable;
+        }
+        const v = target[prop];
+        return typeof v === 'function' ? v.bind(target) : v;
+      },
+    });
+    try { Object.defineProperty(port, '__watchmeshWrapped', { value: true }); } catch (_) {}
+    return proxy;
+  }
+
+  navigator.serial.requestPort = async (...a) => wrapPort(await origRequestPort(...a));
+  navigator.serial.getPorts = async () => (await origGetPorts()).map(wrapPort);
+  navigator.serial.__watchmeshHooked = true;
+})();
 
 applyLang();
 </script>

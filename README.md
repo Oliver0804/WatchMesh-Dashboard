@@ -30,6 +30,14 @@ Galaxy Watch ─(BLE 廣播)─→ Meshtastic scanner 節點 (SwWatchScanModule)
 | `24.986043,121.507318` | 緯度,經度（WGS84） |
 | `~20m` | GPS 精度（公尺） |
 
+Garmin 心率（韌體 `BLE_HRM_CONNECT`）的格式也支援：
+
+```
+garmin 64:a3:37:67:96:c8 hr=80
+```
+
+Garmin 沒有 GPS，地圖標記改用**發送這則訊息的節點**自己的位置（節點需有 GPS 定位或設定固定座標）。
+
 ## 🚀 快速部署
 
 ### 方案 A：GitHub Pages（最推薦，全平台零安裝）
@@ -44,6 +52,8 @@ Galaxy Watch ─(BLE 廣播)─→ Meshtastic scanner 節點 (SwWatchScanModule)
 > ⚠️ 用 GitHub Pages 的網址時，你的節點必須插在**打開網頁的那台電腦**上（Web Serial 由瀏覽器直接連 USB，不會透過網路轉發）。
 
 ### 方案 B：本機一鍵啟動（開發 / 內網 / 離線）
+
+到 [Releases](https://github.com/Oliver0804/WatchMesh-Dashboard/releases/latest) 下載 `WatchMesh-Dashboard-windows.zip`（或 `Code → Download ZIP`），解壓後：
 
 - **Windows** — 雙擊 `run.bat`（零依賴，用 PowerShell 內建 HTTP 伺服器）
 - **macOS / Linux** — `./run.sh`（需要 python3）
@@ -64,7 +74,8 @@ docker compose up -d --build
 1. 一台燒錄了 `SwWatchScanModule` 的 Meshtastic 節點掃描手錶廣播（ESP32 或 nRF52）。
 2. 一台透過 **USB** 接到電腦的 Meshtastic 接收節點，且已設定 `WatchData` 頻道與相同 PSK
    （可用 [meshtastic-swwatch](https://github.com/Oliver0804/meshtastic-swwatch) 的 `deploy-watchdata.sh`）。
-   - scanner 與接收節點可以是**同一台**（直接 USB 接 scanner 即可）。
+   - ⚠️ 目前 scanner 與接收節點**不能是同一台**：韌體以 `sendToMesh(pkt)`（`ccToPhone=false`）轉發，
+     自己發出的訊息只上 LoRa、不會回送給 USB。要同一台使用，韌體需改成 `sendToMesh(pkt, RX_SRC_LOCAL, true)`。
 3. **Chrome 或 Edge** 瀏覽器（Web Serial API；Firefox/Safari 不支援）。
 
 ## 手動啟動
@@ -87,6 +98,8 @@ Docker 佈署見上方「方案 C」。USB 由**你的瀏覽器**連，不是容
 - **SpO₂ / 精度顯示** — 裝置卡片與資訊面板
 - **Web Serial 直連** — Chrome 直接連 USB，無需安裝後端 / 驅動服務
 - **中英雙語**
+- **UART 面板** — 右下角泡泡：ASCII（去 ANSI、自動合併成整行）/ HEX 切換、`MSG only` 只看收到的文字訊息、`Copy` 一鍵複製 log
+- **自動重送 wantConfig** — 開 COM port 常讓 ESP32 重開機（Windows 尤其常見），會重送直到節點回應
 
 ## 技術架構
 
@@ -94,7 +107,7 @@ Docker 佈署見上方「方案 C」。USB 由**你的瀏覽器**連，不是容
 |------|------|
 | Meshtastic 連線 | `@meshtastic/core` + `@meshtastic/transport-web-serial`（Web Serial API） |
 | 模組載入 | esbuild 預先打包成 `static/vendor/meshtastic.js`（browser target，無 runtime CDN） |
-| 地圖 | Leaflet.js（CARTO dark tiles） |
+| 地圖 | Leaflet.js（Esri Dark Gray Canvas，免 API key） |
 | 圖表 | Chart.js |
 | 佈署 | 靜態檔（nginx / 任何靜態伺服器） |
 

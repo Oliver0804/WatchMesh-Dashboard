@@ -162,6 +162,8 @@
   .uart-row .d { flex-shrink: 0; font-weight: 700; width: 26px; }
   .uart-row .d.tx { color: #60a5fa; }
   .uart-row .d.rx { color: #4ade80; }
+  .uart-row .d.msg { color: #facc15; }
+  .uart-row.msg .h { color: #fde68a; }
   .uart-row .n { color: #888; flex-shrink: 0; width: 46px; }
   .uart-row .h { color: #ddd; overflow: hidden; text-overflow: ellipsis; }
   .uart-foot {
@@ -222,13 +224,16 @@
     <span>UART</span>
     <span style="color:#888;font-weight:400" id="uartCounter">0 TX / 0 RX</span>
     <span class="grow"></span>
+    <button id="uartCopyBtn" onclick="copyUartLog()" title="Copy the rows currently shown">Copy</button>
+    <button id="uartFmtBtn" onclick="toggleUartFormat()" title="Switch ASCII / HEX view">HEX</button>
+    <button id="uartMsgBtn" onclick="toggleMsgOnly()" title="Only show decoded text messages">MSG only</button>
     <button id="uartPauseBtn" onclick="toggleUartPause()">Pause</button>
     <button onclick="clearUartLog()">Clear</button>
     <button onclick="toggleUartPanel()">&times;</button>
   </div>
   <div class="uart-log" id="uartLog"></div>
   <div class="uart-foot">
-    <span>hex &middot; first 32 bytes shown</span>
+    <span id="uartFootMode">ascii &middot; ANSI stripped, lines joined</span>
     <span class="grow" style="flex:1"></span>
     <span id="uartHint" style="color:#888">idle</span>
   </div>
@@ -248,7 +253,8 @@ const I18N = {
     disconnect: '斷線',
     disconnected: '未連線',
     connected: '已連線',
-    reconnecting: '重新連線中...',
+    reconnecting: '連線中...',
+    noApi: '節點沒回應 API（只收到 debug log）',
     selectPort: '-- 選擇 Meshtastic 節點 --',
     alertSelectPort: '請選擇 Meshtastic 節點串口',
     notWorn: '佩戴異常',
@@ -268,7 +274,8 @@ const I18N = {
     disconnect: 'Disconnect',
     disconnected: 'Disconnected',
     connected: 'Connected',
-    reconnecting: 'Reconnecting...',
+    reconnecting: 'Connecting...',
+    noApi: 'Node did not answer API (debug log only)',
     selectPort: '-- Select Meshtastic node --',
     alertSelectPort: 'Please select a Meshtastic serial port',
     notWorn: 'Wear Error',
@@ -336,6 +343,7 @@ function setConnState(state) {
   btn.classList.toggle('active', state.mode === 'serial');
   btn.textContent = state.mode === 'serial' ? t('disconnect') : t('connect');
 
+  status.title = state.error || '';
   if (state.error) {
     status.className = 'serial-status error';
     status.textContent = state.error.length > 36 ? state.error.slice(0, 36) + '...' : state.error;
@@ -424,9 +432,15 @@ const deviceEverConnected = {};  // did -> true if ever received valid HR (>0)
 // -----------------------------------------------------------
 const map = L.map('map', { zoomControl: false }).setView([23.7, 120.96], 8);
 L.control.zoom({ position: 'topright' }).addTo(map);
-L.tileLayer('https://{s}.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}{r}.png', {
-  attribution: '&copy; OSM &copy; CARTO',
-  maxZoom: 19,
+// CARTO basemaps now require an API key (tiles render an "API KEY REQUIRED"
+// watermark), so use Esri's keyless dark-gray canvas + its label overlay.
+const ESRI = 'https://server.arcgisonline.com/ArcGIS/rest/services/Canvas';
+L.tileLayer(`${ESRI}/World_Dark_Gray_Base/MapServer/tile/{z}/{y}/{x}`, {
+  attribution: 'Tiles &copy; Esri &mdash; Esri, HERE, Garmin, &copy; OpenStreetMap contributors',
+  maxZoom: 16,
+}).addTo(map);
+L.tileLayer(`${ESRI}/World_Dark_Gray_Reference/MapServer/tile/{z}/{y}/{x}`, {
+  maxZoom: 16,
 }).addTo(map);
 
 const markers = {};
@@ -698,7 +712,25 @@ window.onWatchPacket = onWatchPacket;
 // UART log bubble
 // -----------------------------------------------------------
 const UART_MAX = 400;
-const uartState = { rows: [], tx: 0, rx: 0, paused: false, open: false, unseen: 0 };
+// rows: per-chunk entries (HEX view). lines: RX re-assembled into text lines (ASCII view).
+// TX and MSG entries go into both.
+const uartState = { rows: [], lines: [], rxBuf: '', tx: 0, rx: 0, paused: false, open: false, unseen: 0, msgOnly: false, ascii: true };
+const ANSI_RE = /\x1b\[[0-9;]*[A-Za-z]/g;
+
+// Bytes -> printable text: keep ASCII + tab/CR/LF/ESC, show the rest as \xNN.
+function bytesToAscii(u8) {
+  let s = '';
+  for (const b of u8) {
+    if ((b >= 0x20 && b < 0x7f) || b === 0x09 || b === 0x0a || b === 0x0d || b === 0x1b) s += String.fromCharCode(b);
+    else s += '\\x' + b.toString(16).padStart(2, '0');
+  }
+  return s;
+}
+
+function pushRow(list, row) {
+  list.push(row);
+  if (list.length > UART_MAX) list.shift();
+}
 
 function hex(u8, limit) {
   const n = Math.min(u8.length, limit);
@@ -710,11 +742,26 @@ function hex(u8, limit) {
 
 function pushUartEntry(dir, bytes) {
   if (uartState.paused) return;
-  if (dir === 'TX') uartState.tx++; else uartState.rx++;
+  if (dir === 'TX') uartState.tx++; else if (dir === 'RX') uartState.rx++;
   const now = new Date();
   const t = now.toTimeString().slice(0, 8) + '.' + String(now.getMilliseconds()).padStart(3, '0');
-  uartState.rows.push({ t, dir, len: bytes.length, hex: hex(bytes, 32) });
-  if (uartState.rows.length > UART_MAX) uartState.rows.shift();
+  const isText = typeof bytes === 'string';
+  const row = { t, dir, len: bytes.length, hex: isText ? bytes : hex(bytes, 32), text: isText };
+  pushRow(uartState.rows, row);
+  if (dir === 'RX' && !isText) {
+    // Join chunks into lines; a line is emitted when its newline arrives
+    // (or when the buffer grows past 512 chars without one, e.g. binary frames).
+    uartState.rxBuf += bytesToAscii(bytes);
+    const parts = uartState.rxBuf.split('\n');
+    uartState.rxBuf = parts.pop();
+    if (uartState.rxBuf.length > 512) { parts.push(uartState.rxBuf); uartState.rxBuf = ''; }
+    for (const line of parts) {
+      const clean = line.replace(ANSI_RE, '').replace(/\r$/, '');
+      if (clean.trim()) pushRow(uartState.lines, { t, dir, len: clean.length, hex: clean, text: true });
+    }
+  } else {
+    pushRow(uartState.lines, isText ? row : { ...row, hex: hex(bytes, 64) });
+  }
   if (!uartState.open) {
     uartState.unseen++;
     const b = document.getElementById('uartBadge');
@@ -723,14 +770,53 @@ function pushUartEntry(dir, bytes) {
   renderUartLog();
 }
 
+function escapeHtml(str) {
+  return String(str).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+}
+
+// Copy exactly what the panel shows (current ASCII/HEX view and MSG filter).
+async function copyUartLog() {
+  const rows = (uartState.ascii ? uartState.lines : uartState.rows)
+    .filter((r) => !uartState.msgOnly || r.dir === 'MSG');
+  const text = rows.map((r) => `${r.t} ${r.dir.padEnd(3)} ${r.hex}`).join('\n');
+  const btn = document.getElementById('uartCopyBtn');
+  try {
+    await navigator.clipboard.writeText(text);
+  } catch (_) {
+    // Fallback for browsers/contexts without the async clipboard API.
+    const ta = document.createElement('textarea');
+    ta.value = text; ta.style.position = 'fixed'; ta.style.opacity = '0';
+    document.body.appendChild(ta); ta.select();
+    try { document.execCommand('copy'); } finally { ta.remove(); }
+  }
+  btn.textContent = `Copied ${rows.length}`;
+  setTimeout(() => { btn.textContent = 'Copy'; }, 1500);
+}
+
+function toggleUartFormat() {
+  uartState.ascii = !uartState.ascii;
+  document.getElementById('uartFmtBtn').textContent = uartState.ascii ? 'HEX' : 'ASCII';
+  document.getElementById('uartFootMode').innerHTML = uartState.ascii
+    ? 'ascii &middot; ANSI stripped, lines joined' : 'hex &middot; first 32 bytes shown';
+  renderUartLog();
+}
+
+function toggleMsgOnly() {
+  uartState.msgOnly = !uartState.msgOnly;
+  document.getElementById('uartMsgBtn').classList.toggle('on', uartState.msgOnly);
+  renderUartLog();
+}
+
 function renderUartLog() {
   const log = document.getElementById('uartLog');
   const atBottom = log.scrollTop + log.clientHeight >= log.scrollHeight - 8;
-  const rows = uartState.rows;
+  const rows = uartState.ascii ? uartState.lines : uartState.rows;
   let html = '';
   for (const r of rows) {
-    const cls = r.dir === 'TX' ? 'tx' : 'rx';
-    html += `<div class="uart-row"><span class="t">${r.t}</span><span class="d ${cls}">${r.dir}</span><span class="n">${r.len}B</span><span class="h">${r.hex}</span></div>`;
+    if (uartState.msgOnly && r.dir !== 'MSG') continue;
+    const cls = r.dir.toLowerCase();
+    const body = r.text ? escapeHtml(r.hex) : r.hex;
+    html += `<div class="uart-row ${cls}"><span class="t">${r.t}</span><span class="d ${cls}">${r.dir}</span><span class="n">${r.len}B</span><span class="h" title="${r.text ? body : ''}">${body}</span></div>`;
   }
   log.innerHTML = html;
   if (atBottom) log.scrollTop = log.scrollHeight;
@@ -759,7 +845,7 @@ function toggleUartPause() {
 }
 
 function clearUartLog() {
-  uartState.rows = []; uartState.tx = 0; uartState.rx = 0;
+  uartState.rows = []; uartState.lines = []; uartState.rxBuf = ''; uartState.tx = 0; uartState.rx = 0;
   renderUartLog();
 }
 
@@ -858,8 +944,30 @@ function parseWatchText(text) {
   };
 }
 
+// Garmin HR text (BLE_HRM_CONNECT):  garmin <MAC> hr=NN
+// It carries no position: the marker uses the sending node's own position.
+const GARMIN_RE = /garmin\s+([0-9A-Fa-f]{2}(?::?[0-9A-Fa-f]{2}){5})\s+hr=(-?\d+)/;
+const nodePos = {};   // node num -> { lat, lon, acc }
+
+function parseGarminText(text, from) {
+  const m = GARMIN_RE.exec(text || '');
+  if (!m) return null;
+  const mac = m[1].replace(/:/g, '').toLowerCase();
+  const pos = nodePos[from] || { lat: 0, lon: 0, acc: 0 };
+  return {
+    device_id: mac.slice(-8),
+    full_id: 'garmin ' + m[1].toLowerCase(),
+    hr: parseInt(m[2], 10),
+    spo2: 0,
+    lat: pos.lat,
+    lon: pos.lon,
+    acc: pos.acc,
+  };
+}
+
 let device = null;
 let transport = null;
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 function setState(mode, error) {
   window.setConnState({ mode, error: error || null, channel: 'WatchData' });
@@ -870,14 +978,40 @@ async function connectUSB() {
     setState('disconnected', 'This browser has no Web Serial API (use Chrome/Edge over HTTPS or localhost)');
     return;
   }
+  let port = null;
   try {
     setState('connecting');
-    transport = await TransportWebSerial.create();   // Chrome shows the USB port picker
+    port = await navigator.serial.requestPort();      // Chrome shows the USB port picker
+    await port.open({ baudRate: 115200 });
+
+    // Wake the radio the way the Meshtastic Python CLI does: a run of START2
+    // bytes, then a short pause, before the first framed packet.
+    const w = port.writable.getWriter();
+    try { await w.write(new Uint8Array(32).fill(0xC3)); } finally { w.releaseLock(); }
+    await sleep(100);
+
+    transport = await TransportWebSerial.createFromPort(port);
     device = new MeshDevice(transport);
 
+    // Any FromRadio frame means the firmware switched from debug-log output
+    // to the protobuf API.
+    let gotRadio = false;
+    device.events.onFromRadio.subscribe(() => { gotRadio = true; });
+
     device.events.onMessagePacket.subscribe((p) => {
-      const pkt = parseWatchText(p.data);
+      // Show every text message, parsed or not, so a format/channel mismatch is visible.
+      const from = '!' + (p.from >>> 0).toString(16).padStart(8, '0');
+      window.__uartLog('MSG', `ch${p.channel} ${from}: ${p.data}`);
+      const pkt = parseWatchText(p.data) || parseGarminText(p.data, p.from);
       if (pkt) window.onWatchPacket(pkt);
+    });
+
+    // Remember node positions (NodeDB dump + live position packets) for Garmin markers.
+    device.events.onPositionPacket.subscribe((p) => {
+      const d = p.data || {};
+      if (d.latitudeI && d.longitudeI) {
+        nodePos[p.from] = { lat: d.latitudeI / 1e7, lon: d.longitudeI / 1e7, acc: 0 };
+      }
     });
 
     // Reflect OS-level unplug / disconnect.
@@ -889,12 +1023,26 @@ async function connectUSB() {
       }
     });
 
-    await device.configure();
+    // Opening the COM port often resets ESP32 boards (DTR/RTS auto-reset,
+    // common on Windows), so a single wantConfig can be lost while it boots.
+    // Re-send it until the radio answers. configure() only resolves after the
+    // library's 60 s queue timeout, so it is not awaited.
+    const ATTEMPTS = 8, WAIT_MS = 2500;
+    for (let i = 0; i < ATTEMPTS && !gotRadio && device; i++) {
+      device.configure().catch(() => {});
+      for (let ms = 0; ms < WAIT_MS && !gotRadio && device; ms += 100) await sleep(100);
+    }
+    if (!device) return;  // unplugged / disconnected meanwhile
+    if (!gotRadio) throw new Error(window.t('noApi'));
+    device.setHeartbeatInterval(60 * 1000);  // keep the serial API session alive
     setState('serial');
   } catch (e) {
     const msg = (e && e.message) ? e.message : String(e);
     // Release the port if it got opened before the failure, so a retry can reopen it.
-    try { if (transport) await transport.disconnect(); } catch (_) {}
+    try {
+      if (transport) await transport.disconnect();
+      else if (port && port.readable) await port.close();
+    } catch (_) {}
     device = null; transport = null;
     // A cancelled picker is not an error; anything else is shown.
     const cancelled = /No port selected|cancelled|aborted|NotFoundError/i.test(msg);

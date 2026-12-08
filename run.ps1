@@ -55,6 +55,7 @@ try {
                 $type = if ($Mime.ContainsKey($ext)) { $Mime[$ext] } else { 'application/octet-stream' }
                 $bytes = [IO.File]::ReadAllBytes($file)
                 $ctx.Response.ContentType = $type
+                $ctx.Response.Headers['Cache-Control'] = 'no-store'
                 $ctx.Response.ContentLength64 = $bytes.Length
                 $ctx.Response.StatusCode = 200
                 $ctx.Response.OutputStream.Write($bytes, 0, $bytes.Length)
